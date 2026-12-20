@@ -18,7 +18,7 @@
 # conf-file blacklist-ip.conf
 # conf-file whitelist-ip.conf -group office
 # conf-file *.conf
-conf-file /etc/smartdns/reject.conf
+conf-file @ROOT_PREFIX@/etc/smartdns/reject.conf
 
 # dns server bind ip and port, default dns server port is 53, support binding multi ip and port
 # bind udp server
@@ -384,7 +384,7 @@ server 127.0.0.1:5300 -group proxy -exclude-default-group
 #   [-f] -file [path/to/set]: file path of domain set
 # 
 # example:
-# domain-set -name domain-list -type list -file /etc/smartdns/domain-list.conf
+# domain-set -name domain-list -type list -file @ROOT_PREFIX@/etc/smartdns/domain-list.conf
 # address /domain-set:domain-list/1.2.3.4
 # nameserver /domain-set:domain-list/server-group
 # ipset /domain-set:domain-list/ipset
@@ -407,7 +407,7 @@ server 127.0.0.1:5300 -group proxy -exclude-default-group
 #   [-f] -file [path/to/set]: file path of ip set
 # 
 # example:
-# ip-set -name ip-list -file /etc/smartdns/ip-list.conf
+# ip-set -name ip-list -file @ROOT_PREFIX@/etc/smartdns/ip-list.conf
 # bogus-nxdomain ip-set:ip-list
 # ip-alias ip-set:ip-list 1.2.3.4
 # ip-alias ip-set:ip-list ip-set:ip-map-list
@@ -416,9 +416,9 @@ server 127.0.0.1:5300 -group proxy -exclude-default-group
 # client-rules [ip-cidr|mac|ip-set] [-group [group]] [-no-rule-addr] [-no-rule-nameserver] [-no-rule-ipset] [-no-speed-check] [-no-cache] [-no-rule-soa] [-no-dualstack-selection]
 # client-rules option is same as bind option, please see bind option for detail.
 
-domain-set -name proxy -type list -file /etc/smartdns/proxy.conf
-domain-set -name limited -file /etc/smartdns/limited.conf
-ip-set -name limited_ips -type list -file /etc/smartdns/limited_ips.conf
+domain-set -name proxy -type list -file @ROOT_PREFIX@/etc/smartdns/proxy.conf
+domain-set -name limited -file @ROOT_PREFIX@/etc/smartdns/limited.conf
+ip-set -name limited_ips -type list -file @ROOT_PREFIX@/etc/smartdns/limited_ips.conf
 
 group-begin limited
 #group-match -client-ip 192.168.1.224/27
@@ -432,7 +432,7 @@ group-end
 
 domain-rules /domain-set:proxy/ -nameserver proxy -speed-check-mode none
 
-conf-file /etc/smartdns/user.conf
+conf-file @ROOT_PREFIX@/etc/smartdns/user.conf
 
 # load plugin
 # plugin [path/to/file] [args]

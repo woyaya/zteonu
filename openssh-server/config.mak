@@ -44,6 +44,9 @@ MOD_DEPENDS = zlib openssl
 # first, as in the wrapper's PATH.
 SSH_SESSION_PATH = /usr/sbin:/usr/bin:/sbin:/bin:/usr/java/bin:/usr/java/sbin:/usr/java/usr/bin:/usr/java/usr/sbin
 
+# --disable-lastlog: the device has no /var/log/lastlog. Without this option sshd
+# logs "lastlog_openseek: Couldn't stat /var/log/lastlog" on every login. Only the
+# lastlog record is turned off; utmp and wtmp are unchanged.
 MOD_CONFIGURE = \
     zlib_install="$$BUILD_DIR/zlib/install/usr"; \
     openssl_install="$$BUILD_DIR/openssl/install/usr"; \
@@ -57,6 +60,7 @@ MOD_CONFIGURE = \
         --without-selinux \
         --without-kerberos5 \
         --without-rpath \
+        --disable-lastlog \
         --with-default-path=$(SSH_SESSION_PATH) \
         --with-superuser-path=$(SSH_SESSION_PATH) \
         --with-zlib="$$zlib_install" \

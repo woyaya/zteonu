@@ -52,7 +52,7 @@ PORT=${CFG_PORT:-8053}
 # check_rule CMD: is the redirect in UsrRouting for CMD? Returns the answer of -C.
 check_rule() {
 	"$1" -t nat -C "$IPT_CHAIN_USR_ROUTING" $IPT_DEV_LAN -p udp --dport "$DNS_PORT" \
-		-j REDIRECT --to-ports "$PORT" 2>/dev/null
+		-j REDIRECT --to-ports "$PORT" >/dev/null 2>&1
 }
 
 # verify_rules: the IPv4 redirect must be there (returns 1 otherwise). IPv6 is optional:
