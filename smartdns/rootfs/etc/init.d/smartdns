@@ -1,0 +1,107 @@
+#!/bin/sh
+# supervisor:Type=respawn
+# supervisor:Start=20
+# supervisor:Stop=20
+#
+# Service script for smartdns, run by the supervisor (supervisor/README.md).
+# Enable it with:  systemctl enable smartdns   (then: systemctl start smartdns)
+#
+# smartdns listens on REDIRECT_PORT. Queries that LAN clients send to DNS_PORT, whoever
+# they are addressed to, are redirected to it with iptables (nat PREROUTING). The rules
+# belong to one run of `start`:
+#
+#   start    installs the rules, then becomes smartdns (-f keeps it in the foreground,
+#            which the supervisor requires). Any error before that ends the script, so
+#            smartdns does not run without its redirect.
+#   cleanup  removes the rules. The supervisor runs it after every exit of start, however
+#            it ended: a crash, a failed start, `systemctl stop`, the rate limit. So no
+#            redirect outlives smartdns, and none is ever left behind by a crash loop.
+#   reload   installs the rules again (the vendor firewall may flush the nat table, and
+#            there is no cron on the device): `systemctl reload smartdns`.
+#
+# The rules are installed before smartdns listens, so queries fail for the time it needs
+# to start. IPv4 must succeed; IPv6 is attempted too but may fail (the kernel may have no
+# ip6table_nat). Only PREROUTING is used, never OUTPUT, so smartdns's own queries to its
+# upstream servers are not sent back to itself.
+#
+# Settings can be overridden in $ROOT_DIR/etc/smartdns/override.env (a shell fragment):
+#   REDIRECT_IFACE=br0       LAN interface whose queries are redirected (must exist)
+#   REDIRECT_PORT=8053       port smartdns listens on: must match `bind` in smartdns.conf
+#   DNS_PORT=53              port that is taken over (UDP only: smartdns.conf binds UDP only)
+
+REDIRECT_IFACE=br0
+DNS_PORT=53
+
+CFG_DIR=smartdns
+CFG_FILE=smartdns.conf
+
+ROOT_DIR="${ROOT_DIR:-/usr/java}"
+
+# $ROOT_DIR/etc is the merged configuration (see rcS).
+CFG="$ROOT_DIR/etc/$CFG_DIR/$CFG_FILE"
+
+# lib/common.sh provides ipt_rule_prerouting (the nat rules). It is sourced
+# before any of the rule functions below run.
+. "$ROOT_DIR/lib/common.sh"
+
+CFG_PORT=$(cat "$CFG" | sed '/^[ \t]*bind /!d;s/.*://')
+PORT=${CFG_PORT:-8053}
+
+[ -f "$ROOT_DIR/etc/$CFG_DIR/override.env" ] && . "$ROOT_DIR/etc/$CFG_DIR/override.env"
+
+# check_rule CMD: is the redirect in UsrRouting for CMD? Returns the answer of -C.
+check_rule() {
+	"$1" -t nat -C "$IPT_CHAIN_USR_ROUTING" $IPT_DEV_LAN -p udp --dport "$DNS_PORT" \
+		-j REDIRECT --to-ports "$PORT" 2>/dev/null
+}
+
+# verify_rules: the IPv4 redirect must be there (returns 1 otherwise). IPv6 is optional:
+# a missing IPv6 redirect does not stop smartdns.
+verify_rules() {
+	local cmd bad=0
+	for cmd in iptables ip6tables; do
+		if ! have_cmd "$cmd"; then
+			[ "$cmd" = iptables ] && bad=1
+			continue
+		fi
+		if ! check_rule "$cmd" && [ "$cmd" = iptables ]; then
+			bad=1
+		fi
+	done
+	return $bad
+}
+
+exec_cmd(){
+	exec smartdns -f -c "$CFG"
+}
+# LAN clients' queries for DNS_PORT (udp) are redirected to PORT, IPv4 and IPv6.
+ipt_rule_add(){
+	ipt_rule_prerouting lan add udp "$DNS_PORT" REDIRECT --to-ports "$PORT" && return 0
+	ERR "iptables add rules fail"
+	return 1
+}
+ipt_rule_del(){
+	ipt_rule_prerouting lan del udp "$DNS_PORT" REDIRECT --to-ports "$PORT"
+}
+
+case "$1" in
+start)
+	ipt_rule_add
+	verify_rules || ERR "the redirect is not in place; smartdns is not started"
+	exec_cmd
+	;;
+stop)
+	[ "${SUPERVISOR_PID:-0}" -gt 1 ] && kill -TERM "$SUPERVISOR_PID"
+	;;
+cleanup)
+	ipt_rule_del
+	;;
+reload)
+	if ! ipt_rule_add || ! verify_rules; then
+		ipt_rule_del
+		ERR "Add iptable rules fail @ reload"
+		exit 1
+	fi
+	;;
+esac
+exit 0

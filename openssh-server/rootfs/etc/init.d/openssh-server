@@ -1,0 +1,91 @@
+#!/bin/sh
+# supervisor:Type=respawn
+# supervisor:Start=10
+# supervisor:Stop=90
+#
+# Service script for the OpenSSH server, run by the supervisor
+# (supervisor/README.md). It starts first and stops last so that a login stays
+# possible while the other services are being brought up or down.
+# Enable it with:  systemctl enable openssh-server   (then: systemctl start openssh-server)
+#
+# Host-key and root's authorized-key setup is done by the firstboot script
+# 10-sshd, which the boot script (rcS) runs before any service is started. The
+# config is read from $ROOT_DIR/etc/ssh.
+#
+# Nothing here exits on failure: a missing directory or a firewall rule that
+# cannot be installed is logged, and sshd is started anyway.
+#
+# sshd runs in the foreground (-D) with its log on stderr (-e).
+
+CFG_DIR=ssh
+CFG_FILE=sshd_config
+# sshd's privilege separation needs this directory: root-owned, not writable
+# by group or others, and it must exist (/var is a tmpfs, so it is created at
+# every boot).
+PRIVSEP_DIR=/var/empty
+
+ROOT_DIR="${ROOT_DIR:-/usr/java}"
+
+# $ROOT_DIR/etc is the merged configuration (see rcS): the image's defaults, with
+# the user's changes on top.
+CFG="$ROOT_DIR/etc/$CFG_DIR/$CFG_FILE"
+
+# lib/common.sh provides ipt_rule_input (the LAN/WAN rules for the port). If it
+# cannot be loaded, the firewall part is skipped and sshd still runs.
+if [ -r "$ROOT_DIR/lib/common.sh" ]; then
+	. "$ROOT_DIR/lib/common.sh"
+else
+	echo "openssh-server: $ROOT_DIR/lib/common.sh is missing, no firewall rules" >&2
+	ipt_rule_input() { return 1; }
+	WRN() { echo "openssh-server: $*" >&2; }
+fi
+
+CFG_PORT=$(cat "$CFG" 2>/dev/null | sed '/^Port[ \t]/!d;s/^Port[ \t]*\([0-9]*\).*/\1/')
+PORT=${CFG_PORT:-22}
+
+[ -f "$ROOT_DIR/etc/$CFG_DIR/override.env" ] && . "$ROOT_DIR/etc/$CFG_DIR/override.env"
+
+# Creates the privilege separation directory. Failure is logged only.
+prepare_privsep() {
+	if ! { mkdir -p "$PRIVSEP_DIR" && chmod 0755 "$PRIVSEP_DIR" && chown root:root "$PRIVSEP_DIR"; } 2>/dev/null; then
+		WRN "cannot prepare $PRIVSEP_DIR, sshd may refuse to start"
+	fi
+	return 0
+}
+
+# LAN may reach the port (ACCEPT), WAN may not (DROP). Returns non-zero when a
+# rule could not be installed; the caller decides what that means.
+ipt_rule_add(){
+	ipt_rule_input lan add tcp "$PORT" && ipt_rule_input wan add tcp "$PORT"
+}
+ipt_rule_del(){
+	ipt_rule_input lan del tcp "$PORT"
+	ipt_rule_input wan del tcp "$PORT"
+}
+
+case "$1" in
+initial)
+	prepare_privsep
+	;;
+start)
+	prepare_privsep
+	ipt_rule_add || WRN "firewall rules for port $PORT are not all installed, starting sshd anyway"
+	# sshd re-executes itself from argv[0] and refuses a name that is not an
+	# absolute path, so the image's binary is named explicitly instead of
+	# being looked up in PATH.
+	exec "$ROOT_DIR/usr/sbin/sshd" -D -e -f "$CFG"
+	;;
+stop)
+	[ "${SUPERVISOR_PID:-0}" -gt 1 ] && kill -TERM "$SUPERVISOR_PID"
+	;;
+cleanup)
+	ipt_rule_del
+	;;
+reload)
+	ipt_rule_add || {
+		WRN "firewall rules for port $PORT are not all installed"
+		exit 1
+	}
+	;;
+esac
+exit 0

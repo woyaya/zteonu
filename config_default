@@ -1,0 +1,24 @@
+# Default module selection for zteonu-fw.
+#
+# Copy this file to .config (via `make default`) to seed a build, then
+# edit directly or re-run `make config` to toggle individual modules.
+#
+# Format: one CONFIG_<MODULE_NAME>=y|n line per module.
+# Lines starting with '#' and blank lines are ignored by the parser.
+# Module names must match a top-level directory containing a config.mak file.
+
+# Mandatory core — do not disable unless you really know what you're doing.
+# supervisor: the service manager and the systemctl client (one binary, two names).
+# wrapper: the setuid /bin/java that osgid starts; it execs the supervisor.
+CONFIG_supervisor=y
+CONFIG_wrapper=y
+
+# Shared library dependencies pulled in by the feature modules below.
+# zlib: required by openssh-server (compression).
+# openssl: required by smartdns and openssh-server (TLS/crypto).
+CONFIG_zlib=y
+CONFIG_openssl=y
+
+# Optional feature modules.
+CONFIG_smartdns=y
+CONFIG_openssh-server=y

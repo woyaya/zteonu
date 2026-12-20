@@ -1,0 +1,14 @@
+--- a/src/dns_client.c
++++ b/src/dns_client.c
+@@ -4385,9 +4385,9 @@
+ static void _dns_client_add_pending_servers(void)
+ {
+ #ifdef TEST
+-	const int delay_value = 1;
++#define delay_value 1
+ #else
+-	const int delay_value = 3;
++#define delay_value 3
+ #endif
+ 	struct dns_server_pending *pending = NULL;
+ 	struct dns_server_pending *tmp = NULL;

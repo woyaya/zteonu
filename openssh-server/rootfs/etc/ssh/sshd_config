@@ -1,0 +1,42 @@
+# Minimal sshd_config for zteonu-fw. Review carefully before deployment.
+#
+# @ROOT_PREFIX@ is a placeholder filled in from config.env when the image is
+# built (see README.md, "config.env"). It is the image's mount point, /usr/java.
+Port 22
+Protocol 2
+
+# Host keys are made by the firstboot script 10-sshd into the writable etc
+# directory, @ROOT_PREFIX@/etc/ssh (see rcS). They persist when rcS mounts the
+# overlay (or the bind) on the configuration partition.
+HostKey @ROOT_PREFIX@/etc/ssh/ssh_host_rsa_key
+HostKey @ROOT_PREFIX@/etc/ssh/ssh_host_ecdsa_key
+HostKey @ROOT_PREFIX@/etc/ssh/ssh_host_ed25519_key
+
+#PermitRootLogin prohibit-password
+PermitRootLogin yes
+# Password logins are off, so only keys are accepted.
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PubkeyAuthentication yes
+
+# No UsePAM: this build has no PAM, and sshd rejects the keyword ("Unsupported option").
+UseDNS no
+PrintMotd no
+# The sftp-server shipped in this image. It is read on the device, after the
+# image is mounted at /usr/java, so the prefix is written out literally.
+Subsystem sftp /usr/java/usr/libexec/sftp-server
+
+# sshd re-execs a per-connection helper (sshd-session). Its path is
+# baked in at compile time as <prefix>/libexec/sshd-session, which does
+# not include this image's /usr/java mount point, so point sshd at the
+# real location explicitly.
+SshdSessionPath /usr/java/usr/libexec/sshd-session
+
+AuthorizedKeysFile .ssh/authorized_keys
+# The default, ".ssh/authorized_keys", resolves relative to root's
+# passwd home directory (/root on the device, read-only). Pointing
+# this at an absolute path instead means sshd never needs to look up
+# that home directory at all. The file is in the writable etc directory;
+# the firstboot script 10-sshd seeds it from the image's root/.ssh.
+Match User root
+AuthorizedKeysFile @ROOT_PREFIX@/etc/root/.ssh/authorized_keys

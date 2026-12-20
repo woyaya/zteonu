@@ -1,0 +1,3 @@
+# 受限的设备(无法访问limited.conf里的域名)IP列表
+# List of IP addresses for restricted devices (unable to access domains listed in limited.conf)
+192.168.1.224/27

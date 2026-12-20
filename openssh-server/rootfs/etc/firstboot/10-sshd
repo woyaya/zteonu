@@ -1,0 +1,25 @@
+#!/bin/sh
+# First boot: sshd host keys, and root's authorized keys (see rcS).
+#
+# $ROOT_DIR/etc is the merged writable configuration (overlay, bind or tmpfs, see
+# rcS), so what is written here is what sshd reads. Each key is made only when it
+# is missing, so this is safe to run again.
+ROOT_DIR="${ROOT_DIR:-/usr/java}"
+
+mkdir -p "$ROOT_DIR/etc/ssh" || return 0
+for type in rsa ecdsa ed25519; do
+	key="$ROOT_DIR/etc/ssh/ssh_host_${type}_key"
+	[ -f "$key" ] || ssh-keygen -q -t "$type" -N '' -f "$key"
+done
+
+# root's authorized keys: seeded from the image's copy when there are none yet. The
+# directories get the modes given here, when they are created: sshd (StrictModes)
+# refuses keys under a directory that other users can write to.
+RR="$ROOT_DIR/etc/root"
+RW="$RR/.ssh"
+if [ ! -f "$RW/authorized_keys" ] && [ -d "$ROOT_DIR/root/.ssh" ]; then
+	mkdir -p -m 0755 "$RR" && mkdir -p -m 0700 "$RW" &&
+	cp -rf "$ROOT_DIR/root/.ssh/." "$RW/" &&
+	chmod 0600 "$RW"/* 2>/dev/null
+fi
+return 0

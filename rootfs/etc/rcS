@@ -1,0 +1,186 @@
+#!/bin/sh
+# rcS -- one-shot boot script (source: rootfs/etc/rcS; in the image it is
+# etc_ro/rcS, and the wrapper may also find it in etc or in the overlay's upper).
+#
+# The wrapper (/usr/java/bin/java, the program osgid starts) runs this as
+# root, to completion, BEFORE it starts the supervisor and therefore before
+# any service. The wrapper sets ROOT_DIR and CONFIG_DIR in the environment.
+# Use this script for setup the services depend on.
+#
+# Layout it sets up:
+#   $ROOT_DIR/etc_ro   the image's own /etc content, read-only
+#   $ROOT_DIR/etc      the writable merged view, made by setup_etc below
+#   $CONFIG_DIR/etc    the persistent writes behind $ROOT_DIR/etc
+#   $CONFIG_DIR/work   overlayfs work directory
+#
+# Things to know:
+#   - It runs synchronously and nothing else starts until it returns, so it
+#     must not block: background anything long-running (or make it a
+#     service under $ROOT_DIR/etc/init.d instead).
+#   - It is executed directly, so it needs this shebang line and the
+#     executable bit (chmod +x, tracked by git).
+#   - Nothing in here stops the boot: a failed step is logged and the
+#     supervisor starts the services anyway. Do not call ERR (lib/common.sh)
+#     from here: it exits the shell.
+#   - "Once per boot" is tracked by the wrapper, in /var (a tmpfs), so this
+#     runs again after a reboot but not when only the wrapper is restarted.
+#   - It does not start services. The enable links in $ROOT_DIR/etc/rc.d
+#     belong to the supervisor (supervisor/README.md, section 3). The supervisor
+#     starts the enabled services in S order when it starts (its boot, §7.1),
+#     which is after this script has finished, so the order and the restarts
+#     are under one owner.
+
+ROOT_DIR=${ROOT_DIR:-/usr/java}
+CONFIG_DIR=${CONFIG_DIR:-/userconfig}
+export ROOT_DIR CONFIG_DIR
+
+# The wrapper inherits umask 0000 from osgid, so every directory made here would be
+# world-writable. Directories made by this script and by firstboot are 0755 (files 0644).
+umask 022
+
+# Firewall chain names. The same values as lib/common.sh, which overrides them
+# when it can be read.
+IPT_CHAIN_USR_INPUT="UsrInput"
+IPT_CHAIN_USR_FORWARD="UsrForward"
+IPT_CHAIN_USR_ROUTING="UsrRouting"
+
+# The shared definitions: LOG and WRN.
+if [ -r "$ROOT_DIR/lib/common.sh" ]; then
+	. "$ROOT_DIR/lib/common.sh"
+else
+	LOG(){ echo "rcS: $*" >&2; }
+	WRN(){ echo "rcS: $*" >&2; }
+	WRN "$ROOT_DIR/lib/common.sh is missing, using the built-in chain names"
+fi
+
+# setup_etc: make $ROOT_DIR/etc the writable configuration over the image's etc_ro.
+#   1. overlayfs: lower = etc_ro (the image), upper = $CONFIG_DIR/etc, work =
+#      $CONFIG_DIR/work. The image's defaults show through, and every change goes
+#      to $CONFIG_DIR/etc. The work directory is emptied first: it is scratch
+#      space, and it is only valid while nothing is mounted on it. The mount
+#      counts as good only if writes work on it (see writable_ok); otherwise it
+#      is unmounted.
+#   2. bind $CONFIG_DIR/etc onto $ROOT_DIR/etc, if overlay was not usable. The
+#      bind counts as good only if writes work on it.
+#   3. tmpfs on $ROOT_DIR/etc, if the bind was not usable. Nothing persists, so
+#      the services start with the image's defaults and the user's changes are
+#      lost at the next boot.
+#   In the bind and tmpfs cases, etc_ro is copied in when there is no .ready,
+#   then .ready is written, then sync. Without .ready (every boot, for tmpfs)
+#   the copy is made again.
+setup_etc() {
+	ETC="$ROOT_DIR/etc"
+	CFG_ETC="$CONFIG_DIR/etc"
+	CFG_WORK="$CONFIG_DIR/work"
+
+	if grep -q " $ETC " /proc/mounts 2>/dev/null; then
+		LOG "$ETC is already mounted"
+		return 0
+	fi
+
+	if mkdir -p -m 0755 "$CFG_ETC" && rm -rf "$CFG_WORK" && mkdir -p "$CFG_WORK" &&
+	   mount -t overlay overlay -o "lowerdir=$ROOT_DIR/etc_ro,upperdir=$CFG_ETC,workdir=$CFG_WORK" "$ETC"; then
+		if writable_ok "$ETC"; then
+			LOG "overlay mounted on $ETC (lower $ROOT_DIR/etc_ro, upper $CFG_ETC)"
+			return 0
+		fi
+		WRN "overlay on $ETC is not writable, unmounting it and falling back to bind"
+		umount "$ETC" || WRN "cannot unmount the overlay on $ETC"
+	else
+		WRN "overlay mount on $ETC failed, falling back to bind"
+	fi
+
+	bind_ok=0
+	if mkdir -p -m 0755 "$CFG_ETC" && mount -o bind "$CFG_ETC" "$ETC"; then
+		if writable_ok "$ETC"; then
+			bind_ok=1
+		else
+			WRN "bound $CFG_ETC is not writable, unmounting it"
+			umount "$ETC" || WRN "cannot unmount the bind on $ETC"
+		fi
+	fi
+	if [ "$bind_ok" = 1 ]; then
+		LOG "bound $CFG_ETC on $ETC"
+	else
+		WRN "bind of $CFG_ETC on $ETC is not usable, falling back to tmpfs (defaults only, not persistent)"
+		if ! mount -t tmpfs -o size=8m,mode=0755 tmpfs "$ETC"; then
+			WRN "cannot mount tmpfs on $ETC: no configuration is loaded"
+			return 1
+		fi
+		LOG "tmpfs mounted on $ETC"
+	fi
+
+	if [ ! -e "$ETC/.ready" ]; then
+		if cp -rf "$ROOT_DIR/etc_ro/." "$ETC/"; then
+			: > "$ETC/.ready"
+			sync
+			LOG "copied $ROOT_DIR/etc_ro to $ETC"
+		else
+			WRN "copy of $ROOT_DIR/etc_ro to $ETC failed; it is tried again at the next boot"
+		fi
+	fi
+}
+
+# writable_ok DIR: true if writes work on DIR, a mount of the persistent storage.
+# The test is made only while the marker DIR/.rw-ok is missing: a different file
+# is created, read back and removed. On success the marker is created. The marker
+# lives on the same storage (upper or bind), so later mounts find it and do not
+# test again. A tmpfs is never tested: it is always writable.
+writable_ok() {
+	[ -e "$1/.rw-ok" ] && return 0
+	probe="$1/.rw-probe"
+	if printf probe > "$probe" && [ "$(cat "$probe" 2>/dev/null)" = probe ] &&
+	   rm -f "$probe" && : > "$1/.rw-ok"; then
+		sync
+		return 0
+	fi
+	rm -f "$probe" 2>/dev/null
+	return 1
+}
+
+# usr_chain TABLE BUILTIN USRCHAIN
+# Creates USRCHAIN in TABLE, then makes BUILTIN jump to it as its first rule.
+# Running it again changes nothing: the jump is removed first, so it is never
+# duplicated. A missing iptables or an existing chain is not an error here.
+usr_chain() {
+	local table=$1 builtin=$2 usr=$3 cmd
+	for cmd in iptables ip6tables; do
+		"$cmd" -t "$table" -N "$usr" 2>/dev/null
+		while "$cmd" -t "$table" -D "$builtin" -j "$usr" 2>/dev/null; do :; done
+		"$cmd" -t "$table" -I "$builtin" -j "$usr" 2>/dev/null ||
+			WRN "$cmd: cannot hook $usr into $table/$builtin"
+	done
+}
+
+# Pseudo-terminals for sshd (openpty opens /dev/ptmx, which needs devpts mounted on
+# /dev/pts). The vendor system does not mount it; a mount does not survive a reboot, so
+# it is made here, once per boot, like the tmpfs mounts above. Failure is logged only.
+if ! grep -q " /dev/pts " /proc/mounts 2>/dev/null; then
+	mount -t devpts devpts /dev/pts 2>/dev/null || WRN "cannot mount devpts on /dev/pts: sshd cannot allocate a terminal"
+fi
+
+setup_etc
+
+# Firstboot scripts are part of the image's /etc, so they are visible under
+# $ROOT_DIR/etc/firstboot in every mode above. Each runs in name order, in a
+# subshell (they may return, cd and set variables freely). A script that succeeds
+# is removed, so it does not run again. One that fails stays and runs at the next
+# boot.
+for f in "$ROOT_DIR/etc/firstboot"/*; do
+	[ -f "$f" ] || continue
+	name=$(basename "$f")
+	LOG "firstboot: $name"
+	if ( . "$f" ); then
+		rm -f "$f"
+	else
+		WRN "firstboot: $name failed, it runs again at the next boot"
+	fi
+done
+
+# Firewall hooks for the services (openssh-server, zerotier) that add their rules
+# to these chains.
+usr_chain filter INPUT      "$IPT_CHAIN_USR_INPUT"
+usr_chain filter FORWARD    "$IPT_CHAIN_USR_FORWARD"
+usr_chain nat    PREROUTING "$IPT_CHAIN_USR_ROUTING"
+
+exit 0

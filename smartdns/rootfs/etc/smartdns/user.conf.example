@@ -1,0 +1,38 @@
+# AI
+domain-rules /ai.com/ -speed-check-mode none -nameserver proxy
+domain-rules /openai.com/ -speed-check-mode none -nameserver proxy
+domain-rules /chatgpt.com/ -speed-check-mode none -nameserver proxy
+domain-rules /poe.com/ -speed-check-mode none -nameserver proxy
+domain-rules /cloudflare.com/ -speed-check-mode none -nameserver proxy
+domain-rules /huggingface.co/ -speed-check-mode none -nameserver proxy
+domain-rules /pika.art/ -speed-check-mode none -nameserver proxy
+
+#switch
+domain-rules /nintendo.net/ -speed-check-mode none -nameserver proxy
+domain-rules /nintendo.com/ -speed-check-mode none -nameserver proxy
+
+# Docker
+domain-rules /docker.io/ -speed-check-mode none -nameserver proxy
+domain-rules /docker.com/ -speed-check-mode none -nameserver proxy
+
+# z-lib
+domain-rules /z-lib.id/ -speed-check-mode none -nameserver proxy
+domain-rules /z-lib.gd/ -speed-check-mode none -nameserver proxy
+domain-rules /z-lib.gl/ -speed-check-mode none -nameserver proxy
+domain-rules /z-lib.fm/ -speed-check-mode none -nameserver proxy
+domain-rules /z-lib.fo/ -speed-check-mode none -nameserver proxy
+domain-rules /z-lib.sk/ -speed-check-mode none -nameserver proxy
+domain-rules /z-library.sk/ -speed-check-mode none -nameserver proxy
+
+# Others
+domain-rules /platformio.org/ -speed-check-mode none -nameserver proxy
+domain-rules /github.com/ -speed-check-mode none -nameserver proxy
+domain-rules /ghcr.io/ -speed-check-mode none -nameserver proxy
+domain-rules /reddit.com/ -speed-check-mode none -nameserver proxy
+domain-rules /pureapk.com/ -speed-check-mode none -nameserver proxy
+domain-rules /whatsapp.net/ -speed-check-mode none -nameserver proxy
+domain-rules /whatsapp.com/ -speed-check-mode none -nameserver proxy
+
+# Direct connect
+domain-rules /mi.com/ -speed-check-mode tcp:443
+domain-rules /pool.ntp.org/ -delete
