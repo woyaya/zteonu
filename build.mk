@@ -51,9 +51,9 @@
 #   make lint                Run shellcheck on the authored shell scripts
 #   make help                Show all targets
 #
-# Build modes (MODE=arm is the default; MODE=arm64, MODE=docker):
+# Build modes (MODE=arm is the default; MODE=arm64):
 #   make MODE=arm64         Build the arm64 image into output/osgi-arm64.img
-#   make MODE=all           Build all three images (docker mode in the container)
+#   make MODE=all           Build both images (arm, arm64)
 #
 # Verbosity:
 #   make            V=0     Quiet (default): one short line per step
@@ -84,20 +84,51 @@ endif
 # runs 32-bit ARM userland (ARM EABI, glibc 2.26, loader /lib/ld-linux.so.3)
 # on an aarch64 kernel.
 #
-#   arm   (default) 32-bit ARM with the host's arm-linux-gnueabi gcc. The
-#           image carries its own glibc (2.35) and loader under /usr/java/lib
-#           ("bundle" mode), so the device's glibc is not used.
+#   arm   (default) 32-bit ARM, hard-float ABI, with the host's arm-linux-gnueabihf
+#           gcc. The image carries its own glibc (2.35) and loader under /usr/java/lib
+#           ("bundle" mode), so the device's glibc is not used. FLOAT_ABI=soft (set in
+#           the environment or on the make command line) builds the soft-float variant
+#           with arm-linux-gnueabi gcc, in build/arm-soft and output/osgi-arm-soft.img.
 #   arm64   64-bit ARM with the host's aarch64-linux-gnu gcc. Bundle mode too.
-#   docker  32-bit ARM with the gcc in docker/ (Debian stretch, glibc 2.24).
-#           Nothing is bundled: the image uses the device's glibc 2.26 and
-#           loader ("device" mode). The top-level Makefile runs this mode in the container.
 #
 # Each mode builds in build/<MODE>/ and writes output/<MODE>/ and
 # output/osgi-<MODE>.img.
 MODE            ?= arm
-MODES           := arm arm64 docker
+MODES           := arm arm64
 ifeq ($(filter $(MODE),$(MODES)),)
   $(error MODE must be one of '$(MODES)', not '$(MODE)')
+endif
+# FLOAT_ABI: the float calling convention of the 32-bit ARM mode (arm). hard is the
+# default. soft is for a build that must not need the armhf toolchain. Set it in the
+# environment or on the command line:  FLOAT_ABI=soft make   or   make FLOAT_ABI=soft
+# arm64 has one ABI, so the variable does not apply to it and is empty there.
+ifeq ($(MODE),arm)
+  FLOAT_ABI     ?= hard
+  ifeq ($(filter $(FLOAT_ABI),hard soft),)
+    $(error FLOAT_ABI must be 'hard' or 'soft', not '$(FLOAT_ABI)')
+  endif
+else
+  override FLOAT_ABI :=
+endif
+# ARM_ARCH: the instruction set of the 32-bit ARM mode (arm), the -march of every
+# module. armv7 is the default (gcc's armv7-a); armv6 means gcc's armv6zk. The gcc names
+# are accepted too. The device is a Cortex-A53, and its kernel has no CP15 barrier
+# emulation, so ARMv6 code that uses CP15 barriers stops with SIGILL.
+# Set it in the environment or on the command line:  ARM_ARCH=armv6 make   or   make ARM_ARCH=armv6
+# ARM_MARCH is the gcc -march that results. The modules get it as the environment
+# variable ARM_MARCH (their own -march settings, e.g. zerotier, follow it).
+ARM_ARCH      ?= armv7
+ifeq ($(ARM_ARCH),armv7)
+  ARM_MARCH   := armv7-a
+else ifeq ($(ARM_ARCH),armv6)
+  ARM_MARCH   := armv6zk
+else
+  ARM_MARCH   := $(ARM_ARCH)
+endif
+ifeq ($(MODE),arm)
+  ifneq ($(filter armv6%,$(ARM_MARCH)),)
+    $(warning ARM_ARCH=$(ARM_ARCH): the device kernel has no CP15 barrier emulation; code built for ARMv6 that uses CP15 barriers stops with SIGILL)
+  endif
 endif
 
 ifeq ($(MODE),arm64)
@@ -107,9 +138,49 @@ ifeq ($(MODE),arm64)
   LINK_MODE     := bundle
 else
   ARCH          ?= arm
-  CROSS_COMPILE ?= arm-linux-gnueabi-
-  LOADER        := ld-linux.so.3
-  LINK_MODE     := $(if $(filter docker,$(MODE)),device,bundle)
+  ifeq ($(FLOAT_ABI),hard)
+    CROSS_COMPILE ?= arm-linux-gnueabihf-
+    LOADER        := ld-linux-armhf.so.3
+  else
+    CROSS_COMPILE ?= arm-linux-gnueabi-
+    LOADER        := ld-linux.so.3
+  endif
+  LINK_MODE     := bundle
+endif
+# Compiler flags of the arm mode: the instruction set (ARM_ARCH), and with the hard-float
+# ABI the VFP unit. The $(CC) and $(CXX_WRAP) wrappers pass them to every compile and link,
+# so all modules of the image use the same instruction set and ABI. VFPv3-D16 is the VFP
+# subset that every ARMv7 CPU has.
+TARGET_FLAGS   :=
+ifeq ($(MODE),arm)
+  TARGET_FLAGS := -march=$(ARM_MARCH)
+  # armv6zk compiles to Thumb-1 by default, and Thumb-1 has no hard-float ABI. ARM mode
+  # (-marm) is what ZeroTier's own ARMv6 flags use too.
+  ifneq ($(filter armv6%,$(ARM_MARCH)),)
+    TARGET_FLAGS += -marm
+  endif
+  ifeq ($(FLOAT_ABI),hard)
+    # ARMv6 (ARM1176) has VFPv2 only; ARMv7 has VFPv3-D16 as the common subset.
+    ifneq ($(filter armv6%,$(ARM_MARCH)),)
+      TARGET_FLAGS += -mfpu=vfp -mfloat-abi=hard
+    else
+      TARGET_FLAGS += -mfpu=vfpv3-d16 -mfloat-abi=hard
+    endif
+  else
+    TARGET_FLAGS += -mfloat-abi=soft
+  endif
+endif
+# Build directory and image name of a variant: the soft-float ABI and a non-default
+# ARM_ARCH add a suffix. The default (hard-float, armv7-a) keeps the plain names
+# (build/arm, output/osgi-arm.img).
+ABI_SUFFIX      :=
+ifeq ($(MODE)/$(FLOAT_ABI),arm/soft)
+  ABI_SUFFIX    := -soft
+endif
+ifeq ($(MODE),arm)
+  ifneq ($(ARM_MARCH),armv7-a)
+    ABI_SUFFIX  := $(ABI_SUFFIX)-$(if $(filter armv6zk,$(ARM_MARCH)),armv6,$(ARM_MARCH))
+  endif
 endif
 
 CC_CROSS        := $(CROSS_COMPILE)gcc
@@ -117,12 +188,12 @@ STRIP           := $(CROSS_COMPILE)strip
 HOST_CC         ?= cc
 
 TOP             := $(abspath $(CURDIR))
-BUILD_DIR       := $(TOP)/build/$(MODE)
+BUILD_DIR       := $(TOP)/build/$(MODE)$(ABI_SUFFIX)
 MODCACHE_DIR    := $(BUILD_DIR)/.modcache
 DLCACHE_DIR     := $(TOP)/dl
-OUTPUT_DIR      := $(TOP)/output/$(MODE)
+OUTPUT_DIR      := $(TOP)/output/$(MODE)$(ABI_SUFFIX)
 ROOTFS_DIR      := $(OUTPUT_DIR)/rootfs
-IMAGE_FILE      := $(TOP)/output/osgi-$(MODE).img
+IMAGE_FILE      := $(TOP)/output/osgi-$(MODE)$(ABI_SUFFIX).img
 CONFIG_FILE     := $(TOP)/.config
 DEFAULT_CONFIG  := $(TOP)/config_default
 
@@ -145,6 +216,7 @@ ifeq ($(LINK_MODE),bundle)
   LINK_FLAGS    += -Wl,--dynamic-linker=/usr/java/lib/$(LOADER) -Wl,-z,nodefaultlib
 endif
 CC              := $(BUILD_DIR)/bin/cc
+CXX_WRAP        := $(BUILD_DIR)/bin/c++
 
 # Set once tools/preflight.sh has passed for this mode.
 PREFLIGHT_STAMP := $(BUILD_DIR)/.preflight
@@ -445,12 +517,12 @@ $(call mod_stampdir,$(1))/extract: $(call mod_stampdir,$(1))/download
 	$(call EXTRACT_SOURCE,$(1))
 	$(Q)touch $$@
 
-$(call mod_stampdir,$(1))/configure: $(call mod_stampdir,$(1))/extract | $(CC)
+$(call mod_stampdir,$(1))/configure: $(call mod_stampdir,$(1))/extract | $(CC) $(CXX_WRAP)
 	$(call step,$(1),configure)
 	$(Q)MOD_NAME="$(1)" MOD_DIR="$(TOP)/$(1)" \
 	MOD_SRC_DIR="$(call mod_srcdir,$(1))" \
 	MOD_BUILDDIR="$(call mod_builddir,$(1))" MOD_INSTALLDIR="$(call mod_installdir,$(1))" MOD_INSTALL="$(call mod_installdir,$(1))" \
-	CC="$(CC)" STRIP="$(STRIP)" CROSS_COMPILE="$(CROSS_COMPILE)" ARCH="$(ARCH)" HOST_CC="$(HOST_CC)" \
+	CC="$(CC)" CXX="$(CXX_WRAP)" ARM_MARCH="$(ARM_MARCH)" STRIP="$(STRIP)" CROSS_COMPILE="$(CROSS_COMPILE)" ARCH="$(ARCH)" HOST_CC="$(HOST_CC)" \
 	RECIPE_FILE="$(call mod_cache,$(1))/MOD_CONFIGURE" \
 	DEFAULT_HOST="$(patsubst %-,%,$(CROSS_COMPILE))" \
 	sh -euc ' \
@@ -463,14 +535,14 @@ $(call mod_stampdir,$(1))/configure: $(call mod_stampdir,$(1))/extract | $(CC)
 	'
 	$(Q)touch $$@
 
-$(call mod_stampdir,$(1))/build: $(call mod_stampdir,$(1))/configure | $(CC)
+$(call mod_stampdir,$(1))/build: $(call mod_stampdir,$(1))/configure | $(CC) $(CXX_WRAP)
 	$(call step,$(1),build)
 	$(Q)mkdir -p $(call mod_builddir,$(1))
 	$(Q)MOD_NAME="$(1)" MOD_DIR="$(TOP)/$(1)" \
 	MOD_SRC_DIR="$(call mod_srcdir,$(1))" \
 	MOD_BUILDDIR="$(call mod_builddir,$(1))" MOD_INSTALLDIR="$(call mod_installdir,$(1))" MOD_INSTALL="$(call mod_installdir,$(1))" \
 	DL_DIR="$(DLCACHE_DIR)" TOP="$(TOP)" \
-	CC="$(CC)" STRIP="$(STRIP)" CROSS_COMPILE="$(CROSS_COMPILE)" ARCH="$(ARCH)" HOST_CC="$(HOST_CC)" \
+	CC="$(CC)" CXX="$(CXX_WRAP)" ARM_MARCH="$(ARM_MARCH)" STRIP="$(STRIP)" CROSS_COMPILE="$(CROSS_COMPILE)" ARCH="$(ARCH)" HOST_CC="$(HOST_CC)" \
 	RECIPE_FILE="$(call mod_cache,$(1))/MOD_BUILD" \
 	sh -euc ' \
 	  cd "$$$$MOD_SRC_DIR"; \
@@ -478,13 +550,13 @@ $(call mod_stampdir,$(1))/build: $(call mod_stampdir,$(1))/configure | $(CC)
 	'
 	$(Q)touch $$@
 
-$(call mod_stampdir,$(1))/install: $(call mod_stampdir,$(1))/build | $(CC)
+$(call mod_stampdir,$(1))/install: $(call mod_stampdir,$(1))/build | $(CC) $(CXX_WRAP)
 	$(call step,$(1),install)
 	$(Q)mkdir -p $(call mod_installdir,$(1))
 	$(Q)MOD_NAME="$(1)" MOD_DIR="$(TOP)/$(1)" \
 	MOD_SRC_DIR="$(call mod_srcdir,$(1))" \
 	MOD_BUILDDIR="$(call mod_builddir,$(1))" MOD_INSTALLDIR="$(call mod_installdir,$(1))" MOD_INSTALL="$(call mod_installdir,$(1))" \
-	CC="$(CC)" STRIP="$(STRIP)" CROSS_COMPILE="$(CROSS_COMPILE)" ARCH="$(ARCH)" HOST_CC="$(HOST_CC)" \
+	CC="$(CC)" CXX="$(CXX_WRAP)" ARM_MARCH="$(ARM_MARCH)" STRIP="$(STRIP)" CROSS_COMPILE="$(CROSS_COMPILE)" ARCH="$(ARCH)" HOST_CC="$(HOST_CC)" \
 	RECIPE_FILE="$(call mod_cache,$(1))/MOD_INSTALL" \
 	sh -euc ' \
 	  cd "$$$$MOD_SRC_DIR"; \
@@ -492,7 +564,7 @@ $(call mod_stampdir,$(1))/install: $(call mod_stampdir,$(1))/build | $(CC)
 	'
 	$(Q)touch $$@
 
-$(call mod_stampdir,$(1))/.dir: | $(CC)
+$(call mod_stampdir,$(1))/.dir: | $(CC) $(CXX_WRAP)
 	$(Q)mkdir -p $(call mod_stampdir,$(1)) $(call mod_installdir,$(1))
 	$(Q)touch $$@
 
@@ -533,10 +605,10 @@ help:
 	@echo "  make list-modules   Print discovered + enabled module lists"
 	@echo "  make deploy         Copy output/osgi-*.img to the device USB stick (tools/deploy.sh; not run on the device)"
 	@echo
-	@echo "Modes:  make MODE=arm|arm64|docker|all   (default arm; see 'Build mode' in build.mk)"
+	@echo "Modes:  make MODE=arm|arm64|all   (default arm; see 'Build mode' in build.mk)"
 	@echo "        Current MODE=$(MODE): CROSS_COMPILE=$(CROSS_COMPILE) LINK_MODE=$(LINK_MODE)"
 	@echo "        Image: $(IMAGE_FILE)"
-	@echo "        make MODE=all builds all three; docker mode runs in the container (docker/)"
+	@echo "        make MODE=all builds both arm and arm64"
 	@echo
 	@echo "Verbosity: make V=1 <target>   (full recipe echo, default V=0 is quiet)"
 
@@ -584,7 +656,7 @@ save:
 # until `make clean`.
 $(PREFLIGHT_STAMP):
 	$(Q)mkdir -p $(BUILD_DIR)
-	$(Q)sh $(TOP)/tools/preflight.sh $(MODE) build
+	$(Q)FLOAT_ABI=$(FLOAT_ABI) sh $(TOP)/tools/preflight.sh $(MODE)
 	$(Q)touch $@
 
 check-toolchain: $(PREFLIGHT_STAMP)
@@ -592,7 +664,14 @@ check-toolchain: $(PREFLIGHT_STAMP)
 # The compiler wrapper modules use as $CC (see LINK_FLAGS above).
 $(CC): $(TOP)/Makefile | $(PREFLIGHT_STAMP)
 	$(Q)mkdir -p $(dir $@)
-	$(Q)printf '%s\n' '#!/bin/sh' 'exec $(CC_CROSS) "$$@" $(LINK_FLAGS)' > $@
+	$(Q)printf '%s\n' '#!/bin/sh' 'exec $(CC_CROSS) $(TARGET_FLAGS) "$$@" $(LINK_FLAGS)' > $@
+	$(Q)chmod 0755 $@
+
+# The C++ counterpart of $(CC) (see LINK_FLAGS above), for modules that link C++
+# and must get the same RUNPATH and dynamic loader.
+$(CXX_WRAP): $(TOP)/Makefile | $(PREFLIGHT_STAMP)
+	$(Q)mkdir -p $(dir $@)
+	$(Q)printf '%s\n' '#!/bin/sh' 'exec $(CROSS_COMPILE)g++ $(TARGET_FLAGS) "$$@" $(LINK_FLAGS)' > $@
 	$(Q)chmod 0755 $@
 
 check-mksquashfs:
@@ -683,7 +762,7 @@ $(ROOTFS_DIR)/.assembled: modules
 	$(Q)test -d $(ROOTFS_DIR)/etc || { echo "ERROR: $(ROOTFS_DIR)/etc is missing" >&2; exit 1; }
 	$(Q)mv $(ROOTFS_DIR)/etc $(ROOTFS_DIR)/etc_ro
 	$(Q)mkdir -m 0755 $(ROOTFS_DIR)/etc
-	$(Q)sh $(TOP)/tools/check-image.sh $(MODE) $(ROOTFS_DIR)
+	$(Q)FLOAT_ABI=$(FLOAT_ABI) sh $(TOP)/tools/check-image.sh $(MODE) $(ROOTFS_DIR)
 	$(Q)touch $@
 
 # Replace @KEY@ with KEY's value for every config.env key, in each text

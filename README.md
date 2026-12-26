@@ -29,11 +29,11 @@
 
 ### 1.3 目标平台和约束
 
-- 内核是 aarch64，但用户态是 32 位 ARM（ARM EABI soft-float，动态加载器 `/lib/ld-linux.so.3`，glibc 2.26）。默认的 `arm` 模式用 `arm-linux-gnueabi` 工具链，镜像里的 ELF 都是 ELF32 ARM；`docker` 模式的符号版本不高于 GLIBC_2.26（三种模式见 3.1）；
+- 内核是 aarch64，但用户态是 32 位 ARM（ARM EABI soft-float，动态加载器 `/lib/ld-linux.so.3`，glibc 2.26）。默认的 `arm` 模式用 `arm-linux-gnueabihf` 工具链（硬浮点，指令集 armv7），镜像里的 ELF 都是 ELF32 ARM（见 3.9）。
 - 参考设备：ZXHN F7005MV3，Linux 5.4.196，BusyBox 1.17.2；
 - 镜像挂载点固定为 `/usr/java`，仓库里的服务脚本和配置文件直接写 `/usr/java` 这个字面路径；
 - 设备的 `/etc`、`/root` 只读。需要可写、可持久化的配置放在 `/userconfig`（设备上必须已存在且可写）；
-- 镜像里的程序的 C 库：`docker` 模式用设备自带的 libc；`arm`、`arm64` 模式把 glibc 2.35 和加载器放进镜像（`/usr/java/lib`），不依赖设备的 libc。
+- 镜像里的程序的 C 库：`arm`、`arm64` 模式把 glibc 2.35 和加载器放进镜像（`/usr/java/lib`），不依赖设备的 libc。
 
 **不在范围内：** 把生成的 `osgi.img` 刷入或挂载到真实设备上。设备侧的部署办法见设备分析文档。
 
@@ -67,7 +67,6 @@ osgid ──▶ /usr/java/bin/java（wrapper，setuid root）
 ├── dl/                   下载的源码压缩包，只放压缩包（生成；clean/distclean 不删除）
 ├── build.mk              构建规则（由顶层 Makefile 引入）
 ├── tools/                构建辅助脚本：preflight、bundle-libs、check-image、deploy、device_tftp
-├── docker/            docker 模式的构建容器（Dockerfile）
 ├── build/<MODE>/         解压后的源码、编译输出、每个模块的状态（生成，每种模式一个目录）
 ├── rootfs/               项目级基础 rootfs 层（源码目录，非生成）
 ├── output/<MODE>/rootfs/ 组装好的 rootfs（squashfs 的源，生成）
@@ -123,9 +122,8 @@ osgid ──▶ /usr/java/bin/java（wrapper，setuid root）
 
 | 模式 | 工具链 | C 库 | 在哪里构建 |
 |---|---|---|---|
-| `arm`（默认） | 主机 `arm-linux-gnueabi-gcc`（Ubuntu 22.04，gcc 11） | 镜像自带 glibc 2.35 和加载器 `ld-linux.so.3`，放在 `/usr/java/lib` | 主机 |
+| `arm`（默认） | 主机 `arm-linux-gnueabihf-gcc`（硬浮点，Ubuntu 22.04，gcc 11；`FLOAT_ABI=soft` 时为 `arm-linux-gnueabi-gcc`） | 镜像自带 glibc 2.35 和加载器 `ld-linux-armhf.so.3`（软浮点时为 `ld-linux.so.3`），放在 `/usr/java/lib` | 主机 |
 | `arm64` | 主机 `aarch64-linux-gnu-gcc` | 镜像自带 glibc 2.35 和 `ld-linux-aarch64.so.1` | 主机 |
-| `docker` | `docker/` 容器（Debian stretch，gcc 6.3，glibc 2.24） | 不带，用设备自己的 glibc 2.26 和 `/lib/ld-linux.so.3` | 容器 |
 
 开始构建前，`tools/preflight.sh` 检查所需工具。缺了什么，它会打印 `sudo apt-get install -y ...` 命令并停止。
 
@@ -133,16 +131,8 @@ osgid ──▶ /usr/java/bin/java（wrapper，setuid root）
 make                        # 构建 arm（默认）
 make MODE=arm               # 同上（arm32 也可以）
 make MODE=arm64             # arm64 镜像
-make MODE=docker            # 在构建容器里构建；第一次会用 docker/ 生成 zteonu-build 镜像
-make MODE=all               # 三种模式依次构建
+make MODE=all               # 两种模式依次构建
 make deploy                 # 把 output/osgi-*.img 传到设备的 U 盘（见 3.8）
-```
-
-`docker` 模式不能直接在主机上构建：主机的 glibc 2.35 比设备的 2.26 新，链接出来的程序会引用设备上没有的符号版本，preflight 会拒绝。所以在主机上运行 `make MODE=docker` 时，顶层 Makefile 会把目标交给构建容器（`zteonu-build`，不存在则先从 `docker/` 构建），产物属于当前用户。也可以手动运行：
-
-```sh
-docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
-    -v "$PWD":/work -w /work zteonu-build make MODE=docker
 ```
 
 `openssh-client` 提供主机上的 `ssh-keygen`，openssh-server 模块用它生成 root 的密钥（见 3.4）。换其他工具链前缀：`make CROSS_COMPILE=<前缀>`；bundle 模式（`arm`、`arm64`）会从该前缀的 sysroot 取 C 库。
@@ -155,8 +145,7 @@ make config          # （可选）交互式选择要构建的模块
 make download        # 把源码压缩包下载到 dl/（不解压）
 make                 # 默认目标（MODE=arm）：构建启用的模块 → 组装 output/arm/rootfs → 生成 output/osgi-arm.img
 make MODE=arm64      # 同样的流程，换成 arm64 模式
-make MODE=docker     # docker 模式，在构建容器里运行
-make MODE=all        # 三种模式依次构建
+make MODE=all        # 两种模式依次构建
 ```
 
 其他目标：
@@ -230,7 +219,7 @@ make V=1 <目标>      # 打印完整命令（默认 V=0，每步一行）
 
 ### 3.6 成果
 
-每种模式生成 `output/osgi-<MODE>.img`（`output/osgi.img` 指向最近构建的一个），`output/<MODE>/rootfs/` 是它的内容。镜像是 squashfs（`-comp gzip -no-xattrs -all-root`，所有文件属主是 root）。打包前 `tools/check-image.sh` 检查每个 ELF：类型和机器码（ELF32 ARM 或 ELF64 AArch64）、解释器、依赖的库能否在镜像里找到、依赖镜像内库的程序是否有 RUNPATH；bundle 模式还检查 `-z nodefaultlib`，docker 模式检查符号版本不高于 GLIBC_2.26。检查不过就不生成镜像。想试一个改动，把镜像挂载到 `/usr/java` 本身，而不是别的地方：
+每种模式生成 `output/osgi-<MODE>.img`（`output/osgi.img` 指向最近构建的一个），`output/<MODE>/rootfs/` 是它的内容。镜像是 squashfs（`-comp gzip -no-xattrs -all-root`，所有文件属主是 root）。打包前 `tools/check-image.sh` 检查每个 ELF：类型和机器码（ELF32 ARM 或 ELF64 AArch64）、解释器、依赖的库能否在镜像里找到、依赖镜像内库的程序是否有 RUNPATH；bundle 模式还检查 `-z nodefaultlib`。检查不过就不生成镜像。想试一个改动，把镜像挂载到 `/usr/java` 本身，而不是别的地方：
 
 ```sh
 umount /usr/java
@@ -257,9 +246,97 @@ smartdns/test.sh            # smartdns 服务脚本的测试（需要先 make -C
 登录密码从环境变量 `DEVICE_PASSWORD` 读取，没有设置时在终端询问，不写入仓库。
 
 ```sh
-DEVICE_PASSWORD=... tools/deploy.sh output/osgi-arm.img output/osgi-arm64.img output/osgi-docker.img
-make MODE=all && make deploy       # 构建三种模式，再传输到设备的 U 盘
+DEVICE_PASSWORD=... tools/deploy.sh output/osgi-arm.img output/osgi-arm64.img
+make MODE=all && make deploy       # 构建两种模式，再传输到设备的 U 盘
 ```
+
+### 3.9 32 位 ARM：浮点 ABI、指令集与性能
+
+`arm` 模式（32 位 ARM）有两个构建选项：浮点调用约定和指令集。两者都可以用环境变量或 make 参数指定，写法等价。同时给出时 make 参数优先。
+
+| 变量 | 取值 | 默认 | 作用 |
+|---|---|---|---|
+| `FLOAT_ABI` | `hard`、`soft` | `hard` | 浮点调用约定。`hard` 用 VFP 寄存器传参，工具链 `arm-linux-gnueabihf-`，镜像加载器 `ld-linux-armhf.so.3`。`soft` 不生成浮点指令，工具链 `arm-linux-gnueabi-`，加载器 `ld-linux.so.3`。 |
+| `ARM_ARCH` | `armv7`、`armv6`；也接受 gcc 的 `-march` 名 `armv7-a`、`armv6zk` | `armv7` | 指令集。`armv7` 是 `-march=armv7-a`，`armv6` 是 `-march=armv6zk`（ARM1176，VFPv2，用于移植到 ARMv6 设备；在本设备上 zerotier 不能运行，见 3.9 的 armv6 说明）。所有模块都用这个 `-march`，zerotier 也跟随它。 |
+| `ARM_MARCH` | gcc 的 `-march` 名 | 由 `ARM_ARCH` 算出 | build.mk 设置后作为环境变量传给模块（模块的 `config.mak` 可以读取）。不需要手动设置。 |
+
+```sh
+make                                 # 硬浮点，armv7（默认）→ output/osgi-arm.img
+make FLOAT_ABI=soft                  # 软浮点 → output/osgi-arm-soft.img
+ARM_ARCH=armv6 make                  # armv6zk → output/osgi-arm-armv6.img
+make ARM_ARCH=armv6 FLOAT_ABI=soft   # 两者都改 → output/osgi-arm-soft-armv6.img
+```
+
+每个变体有自己的构建目录，切换变体不需要 `make clean`。默认变体保持原来的名字：
+
+| 设置 | 构建目录 | 镜像 |
+|---|---|---|
+| 默认 | `build/arm/` | `output/osgi-arm.img` |
+| `FLOAT_ABI=soft` | `build/arm-soft/` | `output/osgi-arm-soft.img` |
+| `ARM_ARCH=armv6` | `build/arm-armv6/` | `output/osgi-arm-armv6.img` |
+| 两者都改 | `build/arm-soft-armv6/` | `output/osgi-arm-soft-armv6.img` |
+
+`arm64` 没有这两个选项。
+
+**工具链。** 硬浮点需要 armhf 工具链；软浮点需要 armel 工具链（见 3.1 的 preflight）。硬浮点的安装命令：
+
+```sh
+sudo apt-get install -y gcc-arm-linux-gnueabihf binutils-arm-linux-gnueabihf \
+    libc6-armhf-cross libc6-dev-armhf-cross linux-libc-dev-armhf-cross \
+    libgcc-s1-armhf-cross libatomic1-armhf-cross libgcc-11-dev-armhf-cross
+```
+
+**armv6 的说明。** armv6（ARM1176，FPU 为 VFPv2）是本项目保留的目标，用于把软件移植到其他 ARMv6 设备。`ARM_ARCH=armv6` 构建的镜像在 armv6 设备上不需要任何屏障仿真。
+
+但本设备是 Cortex-A53（ARMv8 的 AArch32 状态），内核 5.4.196 没有 CP15 屏障仿真（`/proc/sys/abi/cp15_barrier` 不存在）。gcc 为 ARMv6 生成的内存屏障是 `mcr p15, 0, rN, c7, c10, 5`。这条指令在 ARMv7 及以后的 CPU 上被标为弃用，需要内核仿真才能执行。在本设备上，armv6 镜像中的 `zerotier-one`（含 2436 条这样的指令）启动后以 SIGILL 退出，设备日志中 zerotier 的 `signal=4` 即此现象。因此：
+
+- 在本设备上使用默认的 `armv7`。它的屏障是 `dmb`，默认镜像的 `zerotier-one` 中没有任何 CP15 屏障指令。
+- `ARM_ARCH=armv6` 时构建会打印警告。armv6 镜像的 32 个 ELF 中有 4 个含 CP15 屏障，其中 `zerotier-one` 有 2436 处。
+
+**zerotier 的编译参数。** 硬浮点时 ZeroTier 用 `-march=$(ZT_ARM_ARCH) -marm -mfpu=$(ZT_ARM_FPU)`：armv7 为 `-mfpu=vfpv3-d16`，armv6 为 `-mfpu=vfp`（VFPv2）。软浮点时用 `-march=$(ZT_ARM_ARCH) -mfloat-abi=soft`。`ZT_ARM_ARCH` 由 `ARM_MARCH` 决定，默认 `armv7-a`（`zerotier/config.mak` 与 `zerotier/patches/0003-*`）。
+
+**占用与性能对比。** 五种构建都是镜像构建（`make`、`ARM_ARCH`、`FLOAT_ABI`）的实际输出，在主机上从当前源码构建。性能测试程序是 `tools/fpbench/fp.c`，每个 ARM 变体的编译参数与镜像构建的 `TARGET_FLAGS` 相同，优化级别统一为 `-O3`；arm64 用工具链默认目标。测试在设备（Cortex-A53，内核 5.4.196）上运行，每项运行 3 次取平均。
+
+镜像占用（镜像是压缩后的 squashfs 文件；rootfs 是解压后的目录大小）：
+
+| 构建 | 镜像文件 | 解压后 rootfs | ELF 文件数 |
+|---|---|---|---|
+| arm 硬浮点，armv7（默认） | 7,725,056 字节（7.4 MiB） | 15,554,090 字节（14.8 MiB） | 32 |
+| arm 硬浮点，armv6（`ARM_ARCH=armv6`） | 8,089,600 字节（7.7 MiB） | 18,171,394 字节（17.3 MiB） | 32 |
+| arm 软浮点，armv7（`FLOAT_ABI=soft`） | 8,146,944 字节（7.8 MiB） | 18,885,070 字节（18.0 MiB） | 32 |
+| arm 软浮点，armv6（`FLOAT_ABI=soft ARM_ARCH=armv6`） | 8,200,192 字节（7.8 MiB） | 18,913,690 字节（18.0 MiB） | 32 |
+| arm64 | 9,355,264 字节（8.9 MiB） | 22,136,506 字节（21.1 MiB） | 32 |
+
+浮点性能（基准程序：1000 万次双精度乘加循环，静态链接，不依赖 libc，只用 Linux 系统调用；`基准二进制` 列是它在各构建下的大小）：
+
+| 基准程序 | 编译参数（与镜像相同，`-O3`） | 基准二进制 | 耗时（平均） | 相对硬浮点 armv7 |
+|---|---|---|---|---|
+| 硬浮点，armv7 | `-march=armv7-a -mfpu=vfpv3-d16 -mfloat-abi=hard` | 1840 字节 | 163.3 ms | 1.00× |
+| 硬浮点，armv6 | `-march=armv6zk -marm -mfpu=vfp -mfloat-abi=hard` | 2176 字节 | 153.5 ms | 0.94× |
+| 软浮点，armv7 | `-march=armv7-a -mfloat-abi=soft` | 4324 字节 | 2.946 s | 18.0× |
+| 软浮点，armv6 | `-march=armv6zk -marm -mfloat-abi=soft` | 4332 字节 | 2.887 s | 17.7× |
+| arm64 硬浮点 | 工具链默认（armv8-a） | 2584 字节 | 133.1 ms | 0.82× |
+
+单次数据（ms）：硬浮点 armv7 163.2、163.2、163.3；硬浮点 armv6 153.6、153.7、153.4；软浮点 armv7 2964.6、2942.1、2931.6；软浮点 armv6 2886.1、2884.0、2890.8；arm64 硬浮点 133.2、133.0、133.1。所有构建的校验值相同（`4290baadd69e77de`），说明 ABI 和指令集没有改变计算结果。
+
+说明：
+
+说明：
+
+- 硬浮点比软浮点快约 18 倍（armv7）。软浮点时每个运算都调用一次 libgcc（`__aeabi_dmul` 等），硬浮点直接执行 VFP 指令。
+- 软浮点时 armv6 和 armv7 只差约 2%，因为时间主要花在 libgcc 的浮点函数中。
+- 硬浮点时 armv6 比 armv7 快约 6%。两者的内层循环 VFP 指令几乎相同，原因没有确定。ARM 状态与 Thumb-2 的差异已经排除（同样是 armv7，两者只差约 0.3%）。
+- arm64 比 ARM 硬浮点快约 19%。这个差异同时包含编译器版本、AArch64 指令集和 `-O3` 默认的融合乘加（`fmadd`），没有分离各自的影响。
+- arm64 只有一种浮点 ABI，`FLOAT_ABI` 不适用于它（构建中该变量为空）。
+- 这只是一个运算循环。sshd、smartdns、zerotier 这些服务几乎不做浮点运算，所以整机的体感差异不一定有这么大。用这些数字决定是否采用硬浮点时要注意这一点。
+
+复现（输出 `output/fpbench/b_*`，五个变体）：
+
+```sh
+sh tools/fpbench/build.sh
+```
+
+二进制是独立的静态程序，可以直接复制到设备的 `/tmp` 运行，不属于镜像。
 
 ## 4. 新增模块
 
