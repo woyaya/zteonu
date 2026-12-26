@@ -51,8 +51,9 @@
 #   make lint                Run shellcheck on the authored shell scripts
 #   make help                Show all targets
 #
-# Build modes (MODE=arm is the default; MODE=arm64):
-#   make MODE=arm64         Build the arm64 image into output/osgi-arm64.img
+# Build modes (MODE=arm64 is the default; MODE=arm):
+#   make                    Build the arm64 image into output/osgi-arm64.img
+#   make MODE=arm           Build the 32-bit ARM image into output/osgi-arm.img
 #   make MODE=all           Build both images (arm, arm64)
 #
 # Verbosity:
@@ -84,16 +85,17 @@ endif
 # runs 32-bit ARM userland (ARM EABI, glibc 2.26, loader /lib/ld-linux.so.3)
 # on an aarch64 kernel.
 #
-#   arm   (default) 32-bit ARM, hard-float ABI, with the host's arm-linux-gnueabihf
+#   arm   32-bit ARM, hard-float ABI, with the host's arm-linux-gnueabihf
 #           gcc. The image carries its own glibc (2.35) and loader under /usr/java/lib
 #           ("bundle" mode), so the device's glibc is not used. FLOAT_ABI=soft (set in
 #           the environment or on the make command line) builds the soft-float variant
 #           with arm-linux-gnueabi gcc, in build/arm-soft and output/osgi-arm-soft.img.
-#   arm64   64-bit ARM with the host's aarch64-linux-gnu gcc. Bundle mode too.
+#   arm64   (default) 64-bit ARM with the host's aarch64-linux-gnu gcc. Hard float is its
+#           only float ABI. Bundle mode too.
 #
 # Each mode builds in build/<MODE>/ and writes output/<MODE>/ and
 # output/osgi-<MODE>.img.
-MODE            ?= arm
+MODE            ?= arm64
 MODES           := arm arm64
 ifeq ($(filter $(MODE),$(MODES)),)
   $(error MODE must be one of '$(MODES)', not '$(MODE)')
@@ -605,7 +607,7 @@ help:
 	@echo "  make list-modules   Print discovered + enabled module lists"
 	@echo "  make deploy         Copy output/osgi-*.img to the device USB stick (tools/deploy.sh; not run on the device)"
 	@echo
-	@echo "Modes:  make MODE=arm|arm64|all   (default arm; see 'Build mode' in build.mk)"
+	@echo "Modes:  make MODE=arm64|arm|all   (default arm64; see 'Build mode' in build.mk)"
 	@echo "        Current MODE=$(MODE): CROSS_COMPILE=$(CROSS_COMPILE) LINK_MODE=$(LINK_MODE)"
 	@echo "        Image: $(IMAGE_FILE)"
 	@echo "        make MODE=all builds both arm and arm64"

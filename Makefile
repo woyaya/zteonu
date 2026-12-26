@@ -1,15 +1,15 @@
 # zteonu-fw entry point. The build rules are in build.mk.
 #
-#   make                 MODE=arm (default): 32-bit image, glibc bundled
-#   make MODE=arm        the same (arm32 is accepted as a name for it)
-#   make MODE=arm64      64-bit image, glibc bundled
+#   make                 MODE=arm64 (default): 64-bit image, glibc bundled, hard float
+#   make MODE=arm        32-bit ARM image (arm32 is accepted as a name for it)
+#   make MODE=arm64      the same as the default
 #   make MODE=all        both images, one after another
 #
 # Output: output/osgi-<MODE>.img. `make help` lists the other targets.
 
 TOP := $(abspath $(CURDIR))
 
-MODE ?= arm
+MODE ?= arm64
 ifeq ($(MODE),arm32)
   override MODE := arm
 endif

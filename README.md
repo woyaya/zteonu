@@ -29,7 +29,7 @@
 
 ### 1.3 目标平台和约束
 
-- 内核是 aarch64，但用户态是 32 位 ARM（ARM EABI soft-float，动态加载器 `/lib/ld-linux.so.3`，glibc 2.26）。默认的 `arm` 模式用 `arm-linux-gnueabihf` 工具链（硬浮点，指令集 armv7），镜像里的 ELF 都是 ELF32 ARM（见 3.9）。
+- 内核是 aarch64，但用户态是 32 位 ARM（ARM EABI soft-float，动态加载器 `/lib/ld-linux.so.3`，glibc 2.26）。默认的 `arm64` 模式用 `aarch64-linux-gnu` 工具链（硬浮点，AArch64 只有这一种浮点 ABI）；`arm` 模式用 `arm-linux-gnueabihf` 工具链（硬浮点，指令集 armv7），镜像里的 ELF 都是 ELF32 ARM（见 3.9）。
 - 参考设备：ZXHN F7005MV3，Linux 5.4.196，BusyBox 1.17.2；
 - 镜像挂载点固定为 `/usr/java`，仓库里的服务脚本和配置文件直接写 `/usr/java` 这个字面路径；
 - 设备的 `/etc`、`/root` 只读。需要可写、可持久化的配置放在 `/userconfig`（设备上必须已存在且可写）；
@@ -118,19 +118,19 @@ osgid ──▶ /usr/java/bin/java（wrapper，setuid root）
 
 ### 3.1 准备
 
-构建模式由 `MODE` 决定，默认 `arm`：
+构建模式由 `MODE` 决定，默认 `arm64`：
 
 | 模式 | 工具链 | C 库 | 在哪里构建 |
 |---|---|---|---|
-| `arm`（默认） | 主机 `arm-linux-gnueabihf-gcc`（硬浮点，Ubuntu 22.04，gcc 11；`FLOAT_ABI=soft` 时为 `arm-linux-gnueabi-gcc`） | 镜像自带 glibc 2.35 和加载器 `ld-linux-armhf.so.3`（软浮点时为 `ld-linux.so.3`），放在 `/usr/java/lib` | 主机 |
-| `arm64` | 主机 `aarch64-linux-gnu-gcc` | 镜像自带 glibc 2.35 和 `ld-linux-aarch64.so.1` | 主机 |
+| `arm64`（默认） | 主机 `aarch64-linux-gnu-gcc`（硬浮点，AArch64 的唯一浮点 ABI） | 镜像自带 glibc 2.35 和 `ld-linux-aarch64.so.1` | 主机 |
+| `arm` | 主机 `arm-linux-gnueabihf-gcc`（硬浮点，Ubuntu 22.04，gcc 11；`FLOAT_ABI=soft` 时为 `arm-linux-gnueabi-gcc`） | 镜像自带 glibc 2.35 和加载器 `ld-linux-armhf.so.3`（软浮点时为 `ld-linux.so.3`），放在 `/usr/java/lib` | 主机 |
 
 开始构建前，`tools/preflight.sh` 检查所需工具。缺了什么，它会打印 `sudo apt-get install -y ...` 命令并停止。
 
 ```sh
-make                        # 构建 arm（默认）
-make MODE=arm               # 同上（arm32 也可以）
-make MODE=arm64             # arm64 镜像
+make                        # 构建 arm64（默认）
+make MODE=arm               # 32 位 ARM 镜像（arm32 也可以）
+make MODE=arm64             # 同上
 make MODE=all               # 两种模式依次构建
 make deploy                 # 把 output/osgi-*.img 传到设备的 U 盘（见 3.8）
 ```
@@ -143,8 +143,8 @@ make deploy                 # 把 output/osgi-*.img 传到设备的 U 盘（见 
 make default         # 用 config_default 生成 .config
 make config          # （可选）交互式选择要构建的模块
 make download        # 把源码压缩包下载到 dl/（不解压）
-make                 # 默认目标（MODE=arm）：构建启用的模块 → 组装 output/arm/rootfs → 生成 output/osgi-arm.img
-make MODE=arm64      # 同样的流程，换成 arm64 模式
+make                 # 默认目标（MODE=arm64）：构建启用的模块 → 组装 output/arm64/rootfs → 生成 output/osgi-arm64.img
+make MODE=arm        # 同样的流程，换成 arm 模式
 make MODE=all        # 两种模式依次构建
 ```
 
@@ -261,10 +261,10 @@ make MODE=all && make deploy       # 构建两种模式，再传输到设备的 
 | `ARM_MARCH` | gcc 的 `-march` 名 | 由 `ARM_ARCH` 算出 | build.mk 设置后作为环境变量传给模块（模块的 `config.mak` 可以读取）。不需要手动设置。 |
 
 ```sh
-make                                 # 硬浮点，armv7（默认）→ output/osgi-arm.img
-make FLOAT_ABI=soft                  # 软浮点 → output/osgi-arm-soft.img
-ARM_ARCH=armv6 make                  # armv6zk → output/osgi-arm-armv6.img
-make ARM_ARCH=armv6 FLOAT_ABI=soft   # 两者都改 → output/osgi-arm-soft-armv6.img
+make MODE=arm                                 # 硬浮点，armv7（默认的 arm 变体）→ output/osgi-arm.img
+make MODE=arm FLOAT_ABI=soft                  # 软浮点 → output/osgi-arm-soft.img
+ARM_ARCH=armv6 make MODE=arm                  # armv6zk → output/osgi-arm-armv6.img
+make MODE=arm ARM_ARCH=armv6 FLOAT_ABI=soft   # 两者都改 → output/osgi-arm-soft-armv6.img
 ```
 
 每个变体有自己的构建目录，切换变体不需要 `make clean`。默认变体保持原来的名字：
@@ -423,6 +423,14 @@ exit 0
 | `mosquitto` | MQTT broker | | `mosquitto`（30） |
 | `clash` | clash/mihomo 代理（预编译二进制） | | `clash`（40） |
 | `zerotier` | ZeroTier（默认关闭） | | `zerotier`（50） |
+
+**zerotier 的 home 目录。** ZeroTier 的配置（身份、authtoken、`local.conf` 等）保存在 home 目录中，它的选择顺序是：
+
+1. 服务启动时的 `-U`。服务脚本用 `zerotier-one -U "$ROOT_DIR/etc/zerotier"`，目录在运行时由 `ROOT_DIR` 决定。
+2. CLI 的 `-D<目录>`，或环境变量 `ZEROTIER_HOME`。
+3. 编译时的默认值：`$(ROOT_PREFIX)/etc/zerotier`，即 `/usr/java/etc/zerotier`（`zerotier/config.mak` 设置 `ZT_HOME_DEFAULT`，补丁 `zerotier/patches/0004-*` 把它编译进程序）。
+
+因此 `zerotier-cli info` 不加参数就能在设备上使用。要使用其他目录时，用 `-D` 或设置 `ZEROTIER_HOME`。
 
 **smartdns 与 53 端口重定向。** smartdns 的服务脚本用 iptables（`nat PREROUTING`）把 LAN 的 53 端口重定向到 smartdns 自己监听的 8053，让客户端绕不开它。规则属于一次 `start`：`start` 装规则然后 `exec` smartdns，装规则出错就直接退出（没有重定向就不运行 smartdns，只有 IPv6 是可选的）；supervisor 在每次 `start` 退出后都执行 `cleanup`，删掉规则。所以崩溃、`systemctl stop`、反复崩溃被限流（`rate-limited`），都不会留下重定向。规则在 smartdns 开始监听之前就装好，所以启动期间 LAN 的 DNS 查询会失败。`systemctl reload smartdns` 重新装规则（厂商防火墙刷掉 nat 表之后用）。LAN 接口（默认 `br0`，**没有在设备上验证过**：接口不存在时 smartdns 不会启动）、端口和协议（默认只有 UDP，与 `smartdns.conf` 里的 `bind` 对应）可以在 `/userconfig/etc/smartdns/override.env` 里改（设备上即 `/usr/java/etc/smartdns/override.env`），见脚本头部的注释。测试：先 `make -C supervisor`，再 `smartdns/test.sh`，它使用假的 `iptables` 和假的 smartdns。
 
