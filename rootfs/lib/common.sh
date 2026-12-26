@@ -130,7 +130,7 @@ _ipt_rule(){
 			continue
 		fi
 		if [ "$act" = add ] &&
-		   "$cmd" -t "$table" -C "$ucore" $dev_opt -p "$proto" --dport "$port" -j "$target" "$@" 2>/dev/null; then
+		   "$cmd" -t "$table" -C "$ucore" $dev_opt -p "$proto" --dport "$port" -j "$target" "$@" >/dev/null 2>&1; then
 			continue
 		fi
 		if [ "$cmd" = iptables ]; then
@@ -138,7 +138,9 @@ _ipt_rule(){
 		else
 			# IPv6 is optional, and most kernels have no ip6table_nat. A failure here is
 			# expected on every run (add, and del of a rule never added), so it is not reported.
-			"$cmd" -t "$table" "$op" "$ucore" $dev_opt -p "$proto" --dport "$port" -j "$target" "$@" 2>/dev/null
+			# The vendor ip6tables also prints its own " ip6 redir PORT " line on stdout, even
+			# for -C, so both streams are dropped for IPv6.
+			"$cmd" -t "$table" "$op" "$ucore" $dev_opt -p "$proto" --dport "$port" -j "$target" "$@" >/dev/null 2>&1
 		fi
 	done
 	return $rc
